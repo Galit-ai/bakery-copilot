@@ -85,8 +85,12 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-class _TooLarge(Exception):
-    pass
+class _TooLarge(HTTPException):
+    """Raised from receive() when a body outgrows the cap. An HTTPException on purpose: FastAPI turns any other
+    exception raised while it reads the body into a 400, but lets an HTTPException through as itself."""
+
+    def __init__(self):
+        super().__init__(413, "Request is too large.")
 
 
 class BodyLimitMiddleware:
@@ -113,6 +117,7 @@ class BodyLimitMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > cap:  # chunked upload with no Content-Length, or one that lied
+                    securitylog.event("body_too_large", ip=limits.client_ip(Request(scope)), path=scope.get("path"))
                     raise _TooLarge()
             return message
 
@@ -124,12 +129,13 @@ class BodyLimitMiddleware:
 
         try:
             await self.app(scope, counting_receive, tracking_send)
-        except _TooLarge:
+        except _TooLarge:  # only reached where no FastAPI route handled it (it normally turns it into the 413 itself)
             if not started:
-                await self._refuse(scope, send)
+                await self._refuse(scope, send, log=False)
 
-    async def _refuse(self, scope, send):
-        securitylog.event("body_too_large", ip=limits.client_ip(Request(scope)), path=scope.get("path"))
+    async def _refuse(self, scope, send, log=True):
+        if log:
+            securitylog.event("body_too_large", ip=limits.client_ip(Request(scope)), path=scope.get("path"))
         body = b'{"detail":"Request is too large."}'
         await send({"type": "http.response.start", "status": 413,
                     "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
