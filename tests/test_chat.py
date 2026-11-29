@@ -12,6 +12,35 @@ def test_health_ok(client):
     assert r.json()["status"] == "ok"
 
 
+def test_health_public_view_is_only_the_verdict(client):
+    body = client.get("/health").json()
+    assert body == {"status": "ok"}
+
+
+def test_health_details_need_the_secret(client):
+    assert client.get("/health", headers={"X-Cron-Secret": "wrong"}).json() == {"status": "ok"}
+    body = client.get("/health", headers={"X-Cron-Secret": "cron-test"}).json()
+    assert body["status"] == "ok" and body["env"] == "local" and body["problems"] == []
+
+
+def test_security_headers_on_page_api_and_static(client):
+    for path in ("/", "/health", "/static/app.js", "/api/me"):  # /api/me is a 401: errors carry the headers too
+        h = client.get(path).headers
+        assert "script-src 'self'" in h["content-security-policy"], path
+        assert "'unsafe-inline'" not in h["content-security-policy"].split("style-src")[0], path
+        assert "frame-ancestors 'none'" in h["content-security-policy"], path
+        assert h["x-content-type-options"] == "nosniff", path
+        assert h["x-frame-options"] == "DENY", path
+        assert h["referrer-policy"] == "same-origin", path
+        assert "strict-transport-security" not in h, path  # APP_ENV=local in tests; HSTS is production only
+
+
+def test_page_loads_no_script_from_another_site(client):
+    html = client.get("/").text
+    assert "cdnjs" not in html and "unpkg" not in html
+    assert '/static/vendor/marked.min.js' in html and '/static/vendor/purify.min.js' in html
+
+
 def test_login_required_and_wrong_password(client):
     client.cookies.clear()
     assert client.get("/api/conversations").status_code == 401

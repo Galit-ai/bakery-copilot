@@ -1,7 +1,7 @@
 """Browser check for static/app.js render(): hostile Markdown must not run code or leak. Not collected by pytest.
 
 Needs Playwright + Chrome and a local copy of marked (the CDN is stubbed so this runs offline):
-  python tests/ui_sanitize_check.py --marked path/to/marked.min.js [--chrome /path/to/chrome]
+  python tests/ui_sanitize_check.py --marked static/vendor/marked.min.js [--chrome /path/to/chrome]
 Add --control to render WITHOUT the sanitizer; that run must FAIL, which proves the check can fail.
 """
 import sys, threading, http.server, functools, json

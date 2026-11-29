@@ -38,6 +38,57 @@ app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
 
 
 # ---------------------------------------------------------------------------
+# Security headers. Plain ASGI (not @app.middleware) so streamed chat replies are passed through untouched.
+# ---------------------------------------------------------------------------
+
+CSP = "; ".join([
+    "default-src 'self'",
+    "script-src 'self'",                          # marked and DOMPurify are served from /static/vendor, no CDN
+    "style-src 'self' https://fonts.googleapis.com",
+    "font-src https://fonts.gstatic.com",
+    "img-src 'self' data:",                       # data: is the invoice photo the user just attached
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+])
+
+
+def security_headers() -> list[tuple[bytes, bytes]]:
+    headers = {
+        "Content-Security-Policy": CSP,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "same-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    }
+    if settings.is_production:  # HTTPS is terminated by Railway; locally the header would only confuse
+        headers["Strict-Transport-Security"] = "max-age=31536000"
+    return [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+
+
+class SecurityHeadersMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        extra = security_headers()
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), *extra]}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+# ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 
@@ -67,8 +118,10 @@ def index():
 
 
 @app.get("/health")
-def health(db: Session = Depends(get_db)):
-    """Railway's health check. 200 only when the database answers and a model is configured."""
+def health(db: Session = Depends(get_db), x_cron_secret: str | None = Header(default=None)):
+    """Railway's health check. 200 only when the database answers and a model is configured.
+
+    Anyone gets just the verdict; the details (environment, model, what is wrong) need X-Cron-Secret."""
     problems = []
     try:
         db.execute(text("SELECT 1"))
@@ -76,9 +129,11 @@ def health(db: Session = Depends(get_db)):
         problems.append(f"db: {type(exc).__name__}")
     if settings.model_provider == "anthropic" and not settings.anthropic_api_key:
         problems.append("ANTHROPIC_API_KEY missing")
-    body = {"status": "ok" if not problems else "degraded", "env": settings.environment, "model": settings.model,
-            "provider": settings.model_provider, "db": "sqlite" if settings.is_sqlite else "postgres", "problems": problems,
-            "time": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    body = {"status": "ok" if not problems else "degraded"}
+    if auth.secret_ok(x_cron_secret, settings.cron_secret):
+        body.update({"env": settings.environment, "model": settings.model, "provider": settings.model_provider,
+                     "db": "sqlite" if settings.is_sqlite else "postgres", "problems": problems,
+                     "time": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     if problems:
         raise HTTPException(503, body)
     return body

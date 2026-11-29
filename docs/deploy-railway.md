@@ -282,7 +282,13 @@ It generates `web-production-xxxx.up.railway.app`. For a custom domain, `railway
 curl -s https://<your-domain>/health
 ```
 
-Expect 200 with `"status": "ok"`, `"env": "production"`, `"db": "postgres"` and `"problems": []`. A 503 names the problem (section 7). Then the password check:
+Expect 200 with `{"status":"ok"}`. Anyone can see that much; the details need the cron secret, so to check the environment, the database and the model send it (take the value from the `web` Variables tab, or `railway variable list --service web`):
+
+```bash
+curl -s https://<your-domain>/health -H "X-Cron-Secret: <CRON_SECRET>"
+```
+
+Expect `"env": "production"`, `"db": "postgres"` and `"problems": []`. A 503 with the secret names the problem (section 7). Then the password check:
 
 ```bash
 curl -s -X POST https://<your-domain>/api/login -H 'content-type: application/json' -d '{"name":"Check","password":"wrong"}'
@@ -374,8 +380,8 @@ Expect `29115`. `railway ssh --service web -- python -m app.digest` prints the d
 | Build log: `Repository "…" not found or is not accessible` | Railway's GitHub app has no access to the private repo | section 4 step 2; meanwhile `railway up --service web --ci` from a clean `main` |
 | A push to `main` starts no build, although the app has access and the service shows the repo as its source | the service has no push trigger: it was created before the app had access, and the trigger is not added retroactively | `railway service source connect --repo MaceTenth/bakery-copilot --branch main --service web`, and the same for `digest` |
 | Deploy log: `RuntimeError: Missing required variables in production: APP_PASSWORD, …` | `APP_ENV=production` is set on that service but the named variables are not | set them (on `digest`, as `${{web.NAME}}`), then redeploy |
-| `/health` is 503 with `"problems": ["ANTHROPIC_API_KEY missing"]` | the key is not set on `web`, or was pasted in the dashboard and never deployed | Variables → check → **Deploy**; or `railway redeploy --service web --yes` |
-| `/health` is 503 with `"problems": ["db: …"]` | `DATABASE_URL` is not the reference, or the database service is not named `Postgres` | set `DATABASE_URL=${{Postgres.DATABASE_URL}}` |
+| `/health` is 503 and, with the `X-Cron-Secret` header, shows `"problems": ["ANTHROPIC_API_KEY missing"]` | the key is not set on `web`, or was pasted in the dashboard and never deployed | Variables → check → **Deploy**; or `railway redeploy --service web --yes` |
+| `/health` is 503 and, with the `X-Cron-Secret` header, shows `"problems": ["db: …"]` | `DATABASE_URL` is not the reference, or the database service is not named `Postgres` | set `DATABASE_URL=${{Postgres.DATABASE_URL}}` |
 | Variables pasted in the dashboard, but the app behaves as if they were missing | the edit is staged, not deployed | press **Deploy** on the banner; the CLI listing shows only applied values |
 | `railway config plan`: "The Railway TypeScript SDK is not installed" | `.railway/node_modules` is missing on this machine | `npm install --prefix .railway` |
 | `railway config plan` keeps reporting `web deploy.restartPolicyType (null → "ON_FAILURE")` | `ON_FAILURE` is Railway's default; declaring it in the file produces a permanent false drift | leave it out; the file sets only `restartPolicyMaxRetries` |
