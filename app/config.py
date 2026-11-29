@@ -83,8 +83,15 @@ class Settings:
         return self.database_url.startswith("sqlite")
 
     @property
+    def is_local(self) -> bool:
+        return self.environment == "local"
+
+    @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+
+ENVIRONMENTS = ("local", "staging", "production")
 
 
 def load_settings() -> Settings:
@@ -94,12 +101,19 @@ def load_settings() -> Settings:
     app_password = _env("APP_PASSWORD")
     app_secret = _env("APP_SECRET")
 
-    if environment == "production":
+    if environment not in ENVIRONMENTS:
+        raise RuntimeError(f"APP_ENV must be one of {', '.join(ENVIRONMENTS)}; got {environment!r}.")
+    # Safety net: Railway sets RAILWAY_* variables on everything it runs. If we see them, this is a deployed app
+    # even when APP_ENV was forgotten (or left at its "local" default), so it must not start with a built-in password.
+    if environment == "local" and any(name.startswith("RAILWAY_") for name in os.environ):
+        environment = "production"
+
+    if environment != "local":  # staging and production alike: no built-in password, no per-start random secret
         missing = [n for n, v in (("APP_PASSWORD", app_password), ("APP_SECRET", app_secret)) if not v]
         if provider == "anthropic" and not api_key:
             missing.append("ANTHROPIC_API_KEY")
         if missing:
-            raise RuntimeError(f"Missing required variables in production: {', '.join(missing)}")
+            raise RuntimeError(f"Missing required variables when APP_ENV={environment}: {', '.join(missing)}")
 
     database_url = _env("DATABASE_URL", "sqlite:///./local.db")
     # Railway's Postgres plugin hands out postgresql:// URLs; SQLAlchemy needs the driver name.

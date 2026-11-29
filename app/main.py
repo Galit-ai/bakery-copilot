@@ -211,7 +211,7 @@ def login(payload: LoginIn, request: Request, response: Response, db: Session = 
         raise HTTPException(401, "Wrong password.")
     user = auth.get_or_create_user(db, auth.normalise_name(payload.name))
     response.set_cookie(auth.COOKIE_NAME, auth.make_token(user.id, user.name), httponly=True, samesite="lax",
-                        secure=settings.is_production, max_age=settings.session_hours * 3600, path="/")
+                        secure=not settings.is_local, max_age=settings.session_hours * 3600, path="/")
     return {"id": user.id, "name": user.name}
 
 

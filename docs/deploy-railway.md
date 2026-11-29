@@ -90,7 +90,7 @@ Optional in the code (`app/config.py` has the same defaults), but set them anywa
 
 | Name | Production value | Meaning |
 |---|---|---|
-| `APP_ENV` | `production` | turns on the startup check for the three secrets and the `secure` flag on the cookie. Without it a missing `APP_PASSWORD` silently becomes `bakery` and a missing `APP_SECRET` becomes a new random value on every start, which signs everyone out at each deploy |
+| `APP_ENV` | `production` | `production` or `staging` turns on the startup check for the three secrets and the `secure` flag on the cookie; the built-in password `bakery` and the per-start random secret exist only for `APP_ENV=local`. A value other than `local`, `staging` or `production` stops the start, and if the app finds Railway's own `RAILWAY_*` variables with `APP_ENV` missing it treats itself as `production`, so a forgotten variable can no longer leave the app open with a known password |
 | `MODEL` | `claude-opus-5-5` | the chat model. Change it only with an eval run before and after (practice.md) |
 | `MODEL_EFFORT` | `medium` | `low`, `medium` or `high` |
 | `HISTORY_LIMIT` | `20` | messages resent per turn |
@@ -381,7 +381,7 @@ Expect `29115`. `railway ssh --service web -- python -m app.digest` prints the d
 |---|---|---|
 | Build log: `Repository "…" not found or is not accessible` | Railway's GitHub app has no access to the private repo | section 4 step 2; meanwhile `railway up --service web --ci` from a clean `main` |
 | A push to `main` starts no build, although the app has access and the service shows the repo as its source | the service has no push trigger: it was created before the app had access, and the trigger is not added retroactively | `railway service source connect --repo MaceTenth/bakery-copilot --branch main --service web`, and the same for `digest` |
-| Deploy log: `RuntimeError: Missing required variables in production: APP_PASSWORD, …` | `APP_ENV=production` is set on that service but the named variables are not | set them (on `digest`, as `${{web.NAME}}`), then redeploy |
+| Deploy log: `RuntimeError: Missing required variables when APP_ENV=production: APP_PASSWORD, …` (or `APP_ENV=staging`; also what you get on Railway when `APP_ENV` was never set) | the service is deployed but the named variables are not set | set them (on `digest`, as `${{web.NAME}}`), then redeploy |
 | `/health` is 503 and, with the `X-Cron-Secret` header, shows `"problems": ["ANTHROPIC_API_KEY missing"]` | the key is not set on `web`, or was pasted in the dashboard and never deployed | Variables → check → **Deploy**; or `railway redeploy --service web --yes` |
 | `/health` is 503 and, with the `X-Cron-Secret` header, shows `"problems": ["db: …"]` | `DATABASE_URL` is not the reference, or the database service is not named `Postgres` | set `DATABASE_URL=${{Postgres.DATABASE_URL}}` |
 | Variables pasted in the dashboard, but the app behaves as if they were missing | the edit is staged, not deployed | press **Deploy** on the banner; the CLI listing shows only applied values |

@@ -38,3 +38,66 @@ def test_quoted_value_keeps_its_hash(tmp_path, monkeypatch):
     assert os.environ["APP_PASSWORD"] == "pa ss#word"
     assert os.environ["MODEL"] == "claude-opus-5-5"
     assert os.environ["TIMEZONE"] == "Asia/Jerusalem#not-a-comment"
+
+
+# ---- no built-in password outside local (security audit F-03) ----------------------------------------------
+
+import pytest  # noqa: E402
+
+_SETTINGS_VARS = ["APP_ENV", "APP_PASSWORD", "APP_SECRET", "ANTHROPIC_API_KEY", "MODEL_PROVIDER"]
+
+
+def _fresh(monkeypatch):
+    _clean_env(monkeypatch, _SETTINGS_VARS)
+    for name in [n for n in os.environ if n.startswith("RAILWAY_")]:
+        monkeypatch.delenv(name)
+
+
+def _set_all(monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "a-real-team-password")
+    monkeypatch.setenv("APP_SECRET", "s" * 32)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+
+
+def test_local_may_use_the_built_in_password(monkeypatch):
+    _fresh(monkeypatch)
+    monkeypatch.setenv("APP_ENV", "local")
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    s = config.load_settings()
+    assert s.app_password == "bakery" and s.is_local
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_deployed_environments_refuse_to_start_without_password_and_secret(monkeypatch, env):
+    _fresh(monkeypatch)
+    monkeypatch.setenv("APP_ENV", env)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    with pytest.raises(RuntimeError, match="APP_PASSWORD, APP_SECRET"):
+        config.load_settings()
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_deployed_environments_start_when_everything_is_set(monkeypatch, env):
+    _fresh(monkeypatch)
+    _set_all(monkeypatch)
+    monkeypatch.setenv("APP_ENV", env)
+    s = config.load_settings()
+    assert s.environment == env and s.app_password == "a-real-team-password" and not s.is_local
+
+
+def test_unknown_app_env_is_an_error_not_a_silent_local(monkeypatch):
+    _fresh(monkeypatch)
+    monkeypatch.setenv("APP_ENV", "prod")
+    with pytest.raises(RuntimeError, match="APP_ENV must be one of"):
+        config.load_settings()
+
+
+def test_running_on_railway_without_app_env_is_treated_as_deployed(monkeypatch):
+    _fresh(monkeypatch)
+    monkeypatch.setenv("RAILWAY_PROJECT_ID", "p-123")
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    with pytest.raises(RuntimeError, match="APP_PASSWORD, APP_SECRET"):  # forgotten APP_ENV must not mean "bakery"
+        config.load_settings()
+    _set_all(monkeypatch)
+    s = config.load_settings()
+    assert s.environment == "production" and not s.is_local
