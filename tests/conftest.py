@@ -36,11 +36,13 @@ def client():
 @pytest.fixture(autouse=True)
 def _fresh_login_limiter():
     """Failed-login counters live in memory; one test's failures must not block the next test."""
-    from app import limits
+    from app import limits, securitylog
 
     limits.login_limiter.reset()
+    securitylog.reset()
     yield
     limits.login_limiter.reset()
+    securitylog.reset()
 
 
 @pytest.fixture

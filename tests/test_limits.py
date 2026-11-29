@@ -48,3 +48,40 @@ def test_day_start_is_midnight_in_business_timezone():
     assert start.tzinfo is None
     # Asia/Jerusalem is UTC+2 or UTC+3, so local midnight is 21:00 or 22:00 UTC the day before.
     assert start.hour in (21, 22)
+
+
+# ---- request size caps (security audit F-07) ----------------------------------------------------------------
+
+def test_huge_body_is_refused_before_it_is_read(client):
+    from app import limits
+
+    # No cookie on purpose: the size check sits in front of everything, including sign-in.
+    r = client.post("/api/chat", content=b"x" * (limits.max_body_bytes() + 1), headers={"content-type": "application/json"})
+    assert r.status_code == 413
+    assert r.json() == {"detail": "Request is too large."}
+    assert "content-security-policy" in r.headers  # the refusal carries the security headers too
+
+
+def test_huge_chunked_body_without_content_length_is_stopped(client):
+    from app import limits
+
+    def chunks():
+        for _ in range(limits.max_body_bytes() // 65536 + 2):
+            yield b"x" * 65536
+
+    r = client.post("/api/chat", content=chunks(), headers={"content-type": "application/json"})
+    assert r.status_code == 413
+
+
+def test_image_field_has_a_hard_ceiling():
+    from pydantic import ValidationError
+
+    from app import limits
+    from app.main import ImageIn
+
+    ImageIn(media_type="image/png", data="A" * limits.max_image_chars())
+    try:
+        ImageIn(media_type="image/png", data="A" * (limits.max_image_chars() + 1))
+    except ValidationError:
+        return
+    raise AssertionError("an image field over the ceiling was accepted")

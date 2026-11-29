@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from . import securitylog
 from .config import settings
 from .db import Message, Run, utcnow
 
@@ -40,12 +41,14 @@ def spend_today_usd(db: Session) -> float:
 def check_rate_limit(db: Session, user_id: int) -> None:
     used = messages_last_hour(db, user_id)
     if used >= settings.rate_limit_per_hour:
+        securitylog.event("rate_limited", user_id=user_id)
         raise HTTPException(429, f"You have sent {used} messages this hour; the limit is {settings.rate_limit_per_hour}. Try again later.")
 
 
-def check_daily_cap(db: Session) -> None:
+def check_daily_cap(db: Session, user_id: int | None = None) -> None:
     spent = spend_today_usd(db)
     if spent >= settings.daily_cap_usd:
+        securitylog.event("budget_exhausted", user_id=user_id)
         raise HTTPException(402, f"Today's budget (${settings.daily_cap_usd:.2f}) is used up. Back tomorrow.")
 
 
@@ -54,6 +57,7 @@ def check_upload_size(data_b64: str | None) -> None:
         return
     approx_bytes = len(data_b64) * 3 // 4
     if approx_bytes > settings.max_upload_mb * 1024 * 1024:
+        securitylog.event("image_too_large")
         raise HTTPException(413, f"Image is larger than {settings.max_upload_mb} MB.")
 
 
@@ -120,4 +124,19 @@ def client_ip(request: Request) -> str:
 def check_login_allowed(ip: str) -> None:
     wait = login_limiter.retry_after(ip)
     if wait:
+        securitylog.event("login_blocked", ip=ip)
         raise HTTPException(429, f"Too many failed sign-ins. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+
+
+# ---------------------------------------------------------------------------
+# Request size. check_upload_size (above) gives the friendly 413 for a photo a bit over the limit, but only after
+# the whole JSON body has been read and parsed. These caps stop a huge body before that: 3x the photo limit (as
+# base64 text) plus room for the message. Enforced in app/main.py (BodyLimitMiddleware and ImageIn).
+# ---------------------------------------------------------------------------
+
+def max_image_chars() -> int:
+    return settings.max_upload_mb * 1024 * 1024 * 4 // 3 * 3
+
+
+def max_body_bytes() -> int:
+    return max_image_chars() + 64 * 1024

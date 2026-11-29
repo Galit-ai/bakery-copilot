@@ -96,3 +96,43 @@ def test_digest_secret_check(client):
     assert client.post("/internal/digest").status_code == 401
     assert client.post("/internal/digest", headers={"X-Cron-Secret": "nope"}).status_code == 401
     assert client.post("/internal/digest", headers={"X-Cron-Secret": b"\xfc\xfc\xfc"}).status_code == 401  # non-ASCII must not crash
+
+
+# ---- security log (security audit A09) ---------------------------------------------------------------------
+
+import json  # noqa: E402
+import logging  # noqa: E402
+
+
+def _events(caplog):
+    return [json.loads(r.getMessage()) for r in caplog.records if r.name == "bakery.security"]
+
+
+def test_failed_login_is_logged_without_secrets(client, caplog):
+    with caplog.at_level(logging.INFO, logger="bakery.security"):
+        client.post("/api/login", json={"name": "Someone Else", "password": "hunter2-guess"}, headers={"X-Forwarded-For": "203.0.113.7"})
+    assert _events(caplog)[-1]["security_event"] == "login_failed"
+    assert _events(caplog)[-1]["ip"] == "203.0.113.7"
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "hunter2-guess" not in text and "Someone Else" not in text
+
+
+def test_block_and_unauthorized_are_logged(client, caplog):
+    with caplog.at_level(logging.INFO, logger="bakery.security"):
+        for _ in range(6):
+            _bad(client)
+        client.cookies.clear()
+        assert client.get("/api/conversations").status_code == 401
+    kinds = [e["security_event"] for e in _events(caplog)]
+    assert kinds.count("login_failed") == 5
+    assert "login_blocked" in kinds
+    unauthorized = [e for e in _events(caplog) if e["security_event"] == "unauthorized"]
+    assert unauthorized and unauthorized[0]["path"] == "/api/conversations"
+
+
+def test_repeated_events_from_one_address_are_throttled(client, caplog):
+    client.cookies.clear()
+    with caplog.at_level(logging.INFO, logger="bakery.security"):
+        for _ in range(5):
+            client.get("/api/conversations")
+    assert [e["security_event"] for e in _events(caplog)].count("unauthorized") == 1

@@ -15,6 +15,7 @@ from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import securitylog
 from .config import settings
 from .db import User
 
@@ -79,10 +80,14 @@ def get_or_create_user(db: Session, name: str) -> User:
 
 
 def current_user(request: Request, db: Session) -> User:
+    from .limits import client_ip  # local import: limits is imported by main alongside auth, keep them independent
+
     parsed = read_token(request.cookies.get(COOKIE_NAME))
     if parsed is None:
+        securitylog.event("unauthorized", ip=client_ip(request), path=request.url.path)
         raise HTTPException(401, "Please sign in.")
     user = db.get(User, parsed[0])
     if user is None:
+        securitylog.event("unauthorized", ip=client_ip(request), path=request.url.path)
         raise HTTPException(401, "Please sign in.")
     return user

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from . import auth, limits
+from . import auth, limits, securitylog
 from .agent import get_model_client, run_turn
 from .config import ROOT, settings
 from .db import Conversation, Message, SessionLocal, engine, get_db, init_db
@@ -85,6 +85,58 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+class _TooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """Refuse an oversized request body with 413 before FastAPI reads it all into memory."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        cap = limits.max_body_bytes()
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared and declared.isdigit() and int(declared) > cap:
+            await self._refuse(scope, send)
+            return
+        received = 0
+        started = False
+
+        async def counting_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > cap:  # chunked upload with no Content-Length, or one that lied
+                    raise _TooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counting_receive, tracking_send)
+        except _TooLarge:
+            if not started:
+                await self._refuse(scope, send)
+
+    async def _refuse(self, scope, send):
+        securitylog.event("body_too_large", ip=limits.client_ip(Request(scope)), path=scope.get("path"))
+        body = b'{"detail":"Request is too large."}'
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(BodyLimitMiddleware)       # added first = inner; the headers middleware below wraps its 413 too
 app.add_middleware(SecurityHeadersMiddleware)
 
 
@@ -99,7 +151,7 @@ class LoginIn(BaseModel):
 
 class ImageIn(BaseModel):
     media_type: str = Field(pattern=r"^image/(png|jpeg|webp|gif)$")
-    data: str  # base64, no data: prefix
+    data: str = Field(max_length=limits.max_image_chars())  # base64, no data: prefix; hard ceiling, see app/limits.py
 
 
 class ChatIn(BaseModel):
@@ -149,6 +201,7 @@ def login(payload: LoginIn, request: Request, response: Response, db: Session = 
     limits.check_login_allowed(ip)  # before the password is looked at: a blocked address gets 429 even with the right one
     if not auth.password_ok(payload.password):
         limits.login_limiter.record(ip)
+        securitylog.event("login_failed", ip=ip)
         raise HTTPException(401, "Wrong password.")
     user = auth.get_or_create_user(db, auth.normalise_name(payload.name))
     response.set_cookie(auth.COOKIE_NAME, auth.make_token(user.id, user.name), httponly=True, samesite="lax",
@@ -198,7 +251,7 @@ def chat(payload: ChatIn, request: Request, db: Session = Depends(get_db)):
     if not payload.message.strip() and payload.image is None:
         raise HTTPException(400, "Say something or attach an invoice.")
     limits.check_rate_limit(db, user.id)
-    limits.check_daily_cap(db)
+    limits.check_daily_cap(db, user.id)
     limits.check_upload_size(payload.image.data if payload.image else None)
 
     conv = None
@@ -241,9 +294,10 @@ def stats(request: Request, db: Session = Depends(get_db)):
 
 
 @app.post("/internal/digest")
-def digest(db: Session = Depends(get_db), x_cron_secret: str | None = Header(default=None)):
+def digest(request: Request, db: Session = Depends(get_db), x_cron_secret: str | None = Header(default=None)):
     """Manual or cron trigger for the morning digest. Protected by CRON_SECRET."""
     if not auth.secret_ok(x_cron_secret, settings.cron_secret):
+        securitylog.event("cron_secret_rejected", ip=limits.client_ip(request), path="/internal/digest")
         raise HTTPException(401, "Bad or missing X-Cron-Secret.")
     body = build_digest(db)
     sent = send_digest(body)

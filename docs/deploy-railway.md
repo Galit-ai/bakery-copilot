@@ -303,6 +303,8 @@ Invoke-RestMethod https://<your-domain>/health
 Invoke-RestMethod -Method Post -Uri https://<your-domain>/api/login -ContentType 'application/json' -Body '{"name":"Check","password":"wrong"}'
 ```
 
+Security events (failed or blocked sign-ins, signed-out requests, rate or budget limits, oversized requests) are one JSON line each in the web log: `railway logs --service web -n 200 | grep security_event`. A burst of `login_failed` or `login_blocked` from one `ip` means someone is guessing the team password; change `APP_PASSWORD` and redeploy.
+
 Now open the URL in a browser, sign in with a name and the real password, ask "What sold best in the last week of August 2026?", attach an invoice, and run through the twelve checks in spec.md §7.
 
 The digest, off schedule:
