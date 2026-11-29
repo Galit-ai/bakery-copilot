@@ -25,3 +25,74 @@ def test_tampered_token_is_rejected():
     assert auth.read_token(encode(other_user, sig)) is None
     assert auth.read_token(encode(payload, flipped)) is None
     assert auth.read_token("not-a-token") is None
+
+
+# ---- failed-login limit (security audit F-02) -------------------------------------------------------------
+
+def _bad(client, ip="203.0.113.7"):
+    return client.post("/api/login", json={"name": "Dana", "password": "wrong"}, headers={"X-Forwarded-For": ip})
+
+
+def test_sixth_wrong_password_in_a_minute_is_blocked(client):
+    assert [_bad(client).status_code for _ in range(5)] == [401] * 5
+    blocked = _bad(client)
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) >= 1
+
+
+def test_right_password_is_refused_while_blocked(client):
+    for _ in range(5):
+        _bad(client)
+    ok = client.post("/api/login", json={"name": "Dana", "password": "test-pass"}, headers={"X-Forwarded-For": "203.0.113.7"})
+    assert ok.status_code == 429
+
+
+def test_another_address_is_not_affected(client):
+    for _ in range(6):
+        _bad(client, "203.0.113.7")
+    ok = client.post("/api/login", json={"name": "Dana", "password": "test-pass"}, headers={"X-Forwarded-For": "198.51.100.9"})
+    assert ok.status_code == 200
+
+
+def test_spoofed_first_forwarded_entry_does_not_dodge_the_limit(client):
+    # The proxy appends the real address last; the caller can only write what comes before it.
+    codes = [client.post("/api/login", json={"name": "Dana", "password": "wrong"},
+                         headers={"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.7"}).status_code for i in range(6)]
+    assert codes == [401] * 5 + [429]
+
+
+def test_block_lifts_after_the_minute(client):
+    from app import limits
+
+    now = [1000.0]
+    limits.login_limiter.clock = lambda: now[0]
+    try:
+        for _ in range(5):
+            _bad(client)
+        assert _bad(client).status_code == 429
+        now[0] += 61
+        assert _bad(client).status_code == 401  # allowed to try again (and wrong again)
+    finally:
+        limits.login_limiter.clock = __import__("time").monotonic
+
+
+def test_hourly_limit_holds_after_the_minute_window_passes(client):
+    from app import limits
+
+    now = [1000.0]
+    limits.login_limiter.clock = lambda: now[0]
+    try:
+        for _ in range(20):          # 4 bursts of 5, spaced past the one-minute window
+            for _ in range(5):
+                if _bad(client).status_code == 429:
+                    break
+            now[0] += 61
+        assert _bad(client).status_code == 429
+    finally:
+        limits.login_limiter.clock = __import__("time").monotonic
+
+
+def test_digest_secret_check(client):
+    assert client.post("/internal/digest").status_code == 401
+    assert client.post("/internal/digest", headers={"X-Cron-Secret": "nope"}).status_code == 401
+    assert client.post("/internal/digest", headers={"X-Cron-Secret": b"\xfc\xfc\xfc"}).status_code == 401  # non-ASCII must not crash

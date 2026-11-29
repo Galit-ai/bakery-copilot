@@ -26,6 +26,13 @@ def password_ok(candidate: str) -> bool:
     return hmac.compare_digest((candidate or "").encode(), settings.app_password.encode())
 
 
+def secret_ok(candidate: str | None, expected: str | None) -> bool:
+    """Constant-time comparison for shared secrets; False if either is empty. Bytes, so odd characters cannot raise."""
+    if not candidate or not expected:
+        return False
+    return hmac.compare_digest(candidate.encode(), expected.encode())
+
+
 def normalise_name(name: str) -> str:
     name = " ".join((name or "").split())
     if not _NAME_RE.match(name):

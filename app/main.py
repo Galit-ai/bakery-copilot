@@ -89,8 +89,11 @@ def health(db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @app.post("/api/login")
-def login(payload: LoginIn, response: Response, db: Session = Depends(get_db)):
+def login(payload: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    ip = limits.client_ip(request)
+    limits.check_login_allowed(ip)  # before the password is looked at: a blocked address gets 429 even with the right one
     if not auth.password_ok(payload.password):
+        limits.login_limiter.record(ip)
         raise HTTPException(401, "Wrong password.")
     user = auth.get_or_create_user(db, auth.normalise_name(payload.name))
     response.set_cookie(auth.COOKIE_NAME, auth.make_token(user.id, user.name), httponly=True, samesite="lax",
@@ -185,7 +188,7 @@ def stats(request: Request, db: Session = Depends(get_db)):
 @app.post("/internal/digest")
 def digest(db: Session = Depends(get_db), x_cron_secret: str | None = Header(default=None)):
     """Manual or cron trigger for the morning digest. Protected by CRON_SECRET."""
-    if not settings.cron_secret or x_cron_secret != settings.cron_secret:
+    if not auth.secret_ok(x_cron_secret, settings.cron_secret):
         raise HTTPException(401, "Bad or missing X-Cron-Secret.")
     body = build_digest(db)
     sent = send_digest(body)

@@ -1,13 +1,16 @@
-"""The three limits from architecture.md: per user per hour, per day in money,
-and the file size at the door. (The per-minute limit towards Anthropic is
+"""The limits from architecture.md: failed logins per address, per user per hour,
+per day in money, and the file size at the door. (The per-minute limit towards Anthropic is
 handled by the SDK's retries plus the backoff in agent.py.)
 """
 from __future__ import annotations
 
+import threading
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -52,3 +55,69 @@ def check_upload_size(data_b64: str | None) -> None:
     approx_bytes = len(data_b64) * 3 // 4
     if approx_bytes > settings.max_upload_mb * 1024 * 1024:
         raise HTTPException(413, f"Image is larger than {settings.max_upload_mb} MB.")
+
+
+# ---------------------------------------------------------------------------
+# Failed logins: the shared team password is the only lock on the whole app, so guessing it must be slow.
+# Kept in memory: one web instance (architecture.md), and a restart only clears the counters.
+# ---------------------------------------------------------------------------
+
+class FailureLimiter:
+    """Blocks an address after too many failures: `windows` is [(seconds, max_failures), ...]."""
+
+    def __init__(self, windows=((60, 5), (3600, 20)), max_keys: int = 10_000):
+        self.windows = windows
+        self.max_keys = max_keys
+        self.clock = time.monotonic
+        self._failures: dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures.clear()
+
+    def retry_after(self, key: str) -> int:
+        """Seconds until `key` may try again; 0 if it is not blocked."""
+        now = self.clock()
+        with self._lock:
+            times = self._failures.get(key)
+            if not times:
+                return 0
+            wait = 0.0
+            for seconds, maximum in self.windows:
+                recent = [t for t in times if now - t < seconds]
+                if len(recent) >= maximum:
+                    wait = max(wait, recent[-maximum] + seconds - now)
+            return int(wait) + 1 if wait > 0 else 0
+
+    def record(self, key: str) -> None:
+        now = self.clock()
+        horizon = max(seconds for seconds, _ in self.windows)
+        with self._lock:
+            if len(self._failures) >= self.max_keys:  # a flood of addresses must not grow memory without end
+                self._failures = {k: v for k, v in self._failures.items() if v and now - v[-1] < horizon}
+                if len(self._failures) >= self.max_keys:
+                    self._failures.clear()
+            times = self._failures.setdefault(key, deque())
+            times.append(now)
+            while times and now - times[0] >= horizon:
+                times.popleft()
+
+
+login_limiter = FailureLimiter()
+
+
+def client_ip(request: Request) -> str:
+    """The caller's address. Behind Railway's proxy the socket address is the proxy, so use the last
+    X-Forwarded-For entry (the one our own proxy appended); the first entries are written by the caller."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    last = forwarded.split(",")[-1].strip()
+    if last:
+        return last
+    return request.client.host if request.client else "unknown"
+
+
+def check_login_allowed(ip: str) -> None:
+    wait = login_limiter.retry_after(ip)
+    if wait:
+        raise HTTPException(429, f"Too many failed sign-ins. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
