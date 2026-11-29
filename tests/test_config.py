@@ -2,10 +2,19 @@
 import os
 import re
 
+import pytest
+
 from app import config
 
 EXAMPLE = config.ROOT / ".env.example"
 NAMES = re.findall(r"^#?\s*([A-Z_]+)=", EXAMPLE.read_text(encoding="utf-8"), re.M)
+
+
+@pytest.fixture(autouse=True)
+def _no_railway_variables(monkeypatch):
+    """Whatever is in the developer's shell, these tests start from a machine that is not on Railway."""
+    for name in [n for n in os.environ if n.startswith("RAILWAY_")]:
+        monkeypatch.delenv(name)
 
 
 def _clean_env(monkeypatch, names):
@@ -41,8 +50,6 @@ def test_quoted_value_keeps_its_hash(tmp_path, monkeypatch):
 
 
 # ---- no built-in password outside local (security audit F-03) ----------------------------------------------
-
-import pytest  # noqa: E402
 
 _SETTINGS_VARS = ["APP_ENV", "APP_PASSWORD", "APP_SECRET", "ANTHROPIC_API_KEY", "MODEL_PROVIDER"]
 
@@ -94,10 +101,20 @@ def test_unknown_app_env_is_an_error_not_a_silent_local(monkeypatch):
 
 def test_running_on_railway_without_app_env_is_treated_as_deployed(monkeypatch):
     _fresh(monkeypatch)
-    monkeypatch.setenv("RAILWAY_PROJECT_ID", "p-123")
+    monkeypatch.setenv("RAILWAY_DEPLOYMENT_ID", "d-123")
     monkeypatch.setenv("MODEL_PROVIDER", "fake")
     with pytest.raises(RuntimeError, match="APP_PASSWORD, APP_SECRET"):  # forgotten APP_ENV must not mean "bakery"
         config.load_settings()
     _set_all(monkeypatch)
     s = config.load_settings()
     assert s.environment == "production" and not s.is_local
+
+
+def test_a_railway_cli_login_on_a_developer_machine_does_not_count_as_deployed(monkeypatch):
+    _fresh(monkeypatch)
+    monkeypatch.setenv("RAILWAY_TOKEN", "t")
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "t")
+    monkeypatch.setenv("RAILWAY_PROJECT_ID", "p")
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    s = config.load_settings()
+    assert s.is_local and s.app_password == "bakery"

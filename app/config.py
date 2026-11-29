@@ -92,6 +92,7 @@ class Settings:
 
 
 ENVIRONMENTS = ("local", "staging", "production")
+RAILWAY_RUNTIME_VARS = ("RAILWAY_DEPLOYMENT_ID", "RAILWAY_REPLICA_ID")
 
 
 def load_settings() -> Settings:
@@ -103,9 +104,10 @@ def load_settings() -> Settings:
 
     if environment not in ENVIRONMENTS:
         raise RuntimeError(f"APP_ENV must be one of {', '.join(ENVIRONMENTS)}; got {environment!r}.")
-    # Safety net: Railway sets RAILWAY_* variables on everything it runs. If we see them, this is a deployed app
-    # even when APP_ENV was forgotten (or left at its "local" default), so it must not start with a built-in password.
-    if environment == "local" and any(name.startswith("RAILWAY_") for name in os.environ):
+    # Safety net: Railway sets these two on every running container (and nowhere else). If either is present, this is
+    # a deployed app even when APP_ENV was forgotten (or left at "local"), so it must not start with a built-in password.
+    # Deliberately NOT "any RAILWAY_*": the Railway CLI leaves RAILWAY_TOKEN and similar on a developer's own machine.
+    if environment == "local" and any(os.environ.get(name) for name in RAILWAY_RUNTIME_VARS):
         environment = "production"
 
     if environment != "local":  # staging and production alike: no built-in password, no per-start random secret

@@ -6,6 +6,11 @@ import os
 import tempfile
 from pathlib import Path
 
+# Tests must not depend on the developer's shell: a Railway CLI login leaves RAILWAY_* variables behind, and
+# app/config.py reads those as "this is a deployed app" (no built-in password, Secure cookie).
+for _name in [n for n in os.environ if n.startswith("RAILWAY_")]:
+    del os.environ[_name]
+
 _TMP = Path(tempfile.mkdtemp(prefix="bakery-copilot-tests-"))
 os.environ.update({
     "MODEL_PROVIDER": "fake",

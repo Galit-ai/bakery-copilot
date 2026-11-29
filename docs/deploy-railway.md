@@ -90,7 +90,7 @@ Optional in the code (`app/config.py` has the same defaults), but set them anywa
 
 | Name | Production value | Meaning |
 |---|---|---|
-| `APP_ENV` | `production` | `production` or `staging` turns on the startup check for the three secrets and the `secure` flag on the cookie; the built-in password `bakery` and the per-start random secret exist only for `APP_ENV=local`. A value other than `local`, `staging` or `production` stops the start, and if the app finds Railway's own `RAILWAY_*` variables with `APP_ENV` missing it treats itself as `production`, so a forgotten variable can no longer leave the app open with a known password |
+| `APP_ENV` | `production` | `production` or `staging` turns on the startup check for the three secrets and the `secure` flag on the cookie; the built-in password `bakery` and the per-start random secret exist only for `APP_ENV=local`. A value other than `local`, `staging` or `production` stops the start, and if the app finds Railway's own runtime variables (`RAILWAY_DEPLOYMENT_ID` or `RAILWAY_REPLICA_ID`) with `APP_ENV` missing it treats itself as `production`, so a forgotten variable can no longer leave the app open with a known password |
 | `MODEL` | `claude-opus-5-5` | the chat model. Change it only with an eval run before and after (practice.md) |
 | `MODEL_EFFORT` | `medium` | `low`, `medium` or `high` |
 | `HISTORY_LIMIT` | `20` | messages resent per turn |
